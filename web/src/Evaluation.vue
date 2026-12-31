@@ -1,19 +1,26 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { ArrowUpRight, RotateCw, ChartNoAxesCombined, Info, Rows3 } from '@lucide/vue'
-import { get, type Report, type Sample } from './api'
+import { get, type Mode, type Report, type Sample } from './api'
 defineProps<{ busy: boolean }>()
-defineEmits<{ inspect: [row: Sample, k: number] }>()
+defineEmits<{ inspect: [row: Sample, k: number, strategy: Mode] }>()
 const k = ref(3),
+  dataset = ref<'cases' | 'holdout'>('cases'),
+  focus = ref<'hybrid' | 'vector' | 'rerank'>('rerank'),
   filter = ref('全部'),
   report = ref<Report>(),
   loading = ref(false),
   error = ref('')
-const variants = ['bm25', 'hybrid'] as const
-const names = { bm25: 'BM25 关键词', hybrid: '混合检索' }
+const variants = ['bm25', 'hybrid', 'vector', 'rerank'] as const
+const names: Record<Mode, string> = {
+  bm25: 'BM25 关键词',
+  hybrid: '概念混合',
+  vector: '向量混合',
+  rerank: '向量+重排',
+}
 function change(row: Sample) {
   // 名次越小越好。把未命中放到所有有效名次之后，两路都没命中时归入持平。
-  const delta = (row.bm25 ?? Infinity) - (row.hybrid ?? Infinity)
+  const delta = (row.bm25 ?? Infinity) - (row[focus.value] ?? Infinity)
   return delta > 0 ? '提升' : delta < 0 ? '下降' : '持平'
 }
 const rows = computed(() =>
@@ -23,23 +30,39 @@ async function refresh() {
   loading.value = true
   error.value = ''
   try {
-    report.value = await get('evaluation/' + k.value)
+    report.value = await get('evaluation/' + k.value + '?cases=' + dataset.value)
   } catch {
     error.value = '评测服务不可用，请重新运行。'
   } finally {
     loading.value = false
   }
 }
-watch(k, refresh, { immediate: true })
+watch([k, dataset], refresh, { immediate: true })
 </script>
 
 <template>
   <div class="intro">
     <div>
       <h1>检索评测</h1>
-      <p>在同一份标注集上比较两种排序方式，点击「复现」查看工具调用。</p>
+      <p>在同一份标注集上比较四路排序方式，点击「复现」查看工具调用。</p>
     </div>
     <div class="evalTools">
+      <div class="segments">
+        <button
+          :disabled="loading"
+          :aria-pressed="dataset === 'cases'"
+          @click="dataset = 'cases'"
+        >
+          开发集 24
+        </button>
+        <button
+          :disabled="loading"
+          :aria-pressed="dataset === 'holdout'"
+          @click="dataset = 'holdout'"
+        >
+          留出集 12
+        </button>
+      </div>
       Top K
       <div class="segments">
         <button
@@ -83,12 +106,22 @@ watch(k, refresh, { immediate: true })
       </div>
     </div>
     <p class="caption">
-      <Info />{{ report.rows.length }} 道自编题，每道标注 1
-      篇目标笔记。只评检索排名，不代表模型回答质量或其他语料上的效果。
+      <Info />{{ report.rows.length }} 道{{ dataset === 'cases' ? '开发集' : '留出集' }}题目，每道标注
+      1 篇目标笔记。向量与重排使用预存离线快照，只评检索排名，不代表模型回答质量。
     </p>
     <div class="card list">
       <div class="panelTitle">
         <h2><Rows3 />逐题对照</h2>
+        <div class="segments">
+          <button
+            v-for="m in ['hybrid', 'vector', 'rerank'] as const"
+            :key="m"
+            :aria-pressed="focus === m"
+            @click="focus = m"
+          >
+            比 {{ names[m] }}
+          </button>
+        </div>
         <div class="segments">
           <button
             v-for="item in ['全部', '提升', '下降', '持平']"
@@ -106,8 +139,10 @@ watch(k, refresh, { immediate: true })
             <tr>
               <th>问题 / 目标笔记</th>
               <th>BM25</th>
-              <th>混合检索</th>
-              <th>排名变化</th>
+              <th>概念混合</th>
+              <th>向量混合</th>
+              <th>向量+重排</th>
+              <th>较 BM25</th>
               <th>本地演示</th>
             </tr>
           </thead>
@@ -117,7 +152,9 @@ watch(k, refresh, { immediate: true })
                 {{ row.query }}<small>{{ row.group }} · {{ row.target }}　{{ row.title }}</small>
               </td>
               <td data-for="BM25">{{ row.bm25 ? '#' + row.bm25 : '未命中' }}</td>
-              <td data-for="混合检索">{{ row.hybrid ? '#' + row.hybrid : '未命中' }}</td>
+              <td data-for="概念混合">{{ row.hybrid ? '#' + row.hybrid : '未命中' }}</td>
+              <td data-for="向量混合">{{ row.vector ? '#' + row.vector : '未命中' }}</td>
+              <td data-for="向量+重排">{{ row.rerank ? '#' + row.rerank : '未命中' }}</td>
               <td>
                 <span
                   class="badge"
@@ -126,7 +163,11 @@ watch(k, refresh, { immediate: true })
                 >
               </td>
               <td>
-                <button class="link" :disabled="busy" @click="$emit('inspect', row, report.k)">
+                <button
+                  class="link"
+                  :disabled="busy"
+                  @click="$emit('inspect', row, report.k, focus)"
+                >
                   复现<ArrowUpRight />
                 </button>
               </td>

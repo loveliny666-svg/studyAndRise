@@ -12,6 +12,7 @@ import {
   Square,
   Layers,
   Search,
+  Sparkles,
   BookMarked,
   X,
   ArrowUpRight,
@@ -20,7 +21,15 @@ import {
   Database,
   ArrowRight,
 } from '@lucide/vue'
-import { get, execute, type Config, type Step, type Sample } from './api'
+import {
+  get,
+  execute,
+  type Config,
+  type Step,
+  type Sample,
+  type Mode,
+  type InjectionSample,
+} from './api'
 import Trace from './Trace.vue'
 import Evaluation from './Evaluation.vue'
 
@@ -32,13 +41,22 @@ const examples = [
   '在并行查询中，怎样用信号量限制并发？',
   '什么是 SSE 流式响应的缓冲？',
 ]
-const initial: Config = { query: examples[0], strategy: 'hybrid', k: 3, limit: 5, mode: 'demo' }
+const initial: Config = {
+  query: examples[0],
+  strategy: 'hybrid',
+  k: 3,
+  limit: 5,
+  mode: 'demo',
+  guard: false,
+  injection: null,
+}
 const draft = ref({ ...initial })
 const last = ref<Config>()
 const steps = ref<Step[]>([])
 const error = ref('')
 const running = ref(false)
 const settings = ref<{ notes: number; remote: string | null }>()
+const injectionList = ref<InjectionSample[]>([])
 const evalPage = ref(location.hash === '#evaluation')
 window.addEventListener('hashchange', () => {
   evalPage.value = location.hash === '#evaluation'
@@ -105,18 +123,38 @@ async function run() {
 }
 function chooseSample(query: string) {
   draft.value.query = query
+  draft.value.injection = null
   samples.value?.close()
 }
+function chooseInjection(item: InjectionSample) {
+  draft.value.query = item.query
+  draft.value.injection = item.id
+  samples.value?.close()
+}
+watch(
+  () => draft.value.query,
+  (q) => {
+    if (!draft.value.injection) return
+    const item = injectionList.value.find((i) => i.id === draft.value.injection)
+    // 用户改了问题后自动退回原笔记，免得带着上一条干扰样本去跑普通提问。
+    if (item && q !== item.query) draft.value.injection = null
+  },
+)
 watch(() => draft.value.mode, mode => { if (mode === "demo") saved.value = false })
 // 复现只考察检索顺序，固定使用本地策略，避免模型改写问题或产生额外费用。
-function inspect(row: Sample, k: number) {
-  draft.value = { ...initial, query: row.query, k }
+function inspect(row: Sample, k: number, strategy: Mode = 'rerank') {
+  draft.value = { ...initial, query: row.query, k, strategy }
   location.hash = 'lab'
   run()
 }
 async function boot() {
   try {
-    settings.value = await get('config')
+    const [cfg, inj] = await Promise.all([
+      get<{ notes: number; remote: string | null }>('config'),
+      get<InjectionSample[]>('injections').catch(() => [] as InjectionSample[]),
+    ])
+    settings.value = cfg
+    injectionList.value = inj
     error.value = ''
     if (!evalPage.value) run()
   } catch {
@@ -211,6 +249,10 @@ watch(evalPage, (active) => {
               ></textarea>
               <small>{{ draft.query.length }} / 500</small>
             </div>
+            <div v-if="draft.injection" class="injectBar">
+              <span>当前样本 {{ draft.injection }}（单篇带干扰内容，只影响本次运行）</span>
+              <button type="button" class="link" @click="draft.injection = null">恢复原笔记</button>
+            </div>
             <div class="labelRow">
               <label>检索策略</label
               ><button
@@ -235,7 +277,21 @@ watch(evalPage, (active) => {
                 :aria-pressed="draft.strategy === 'hybrid'"
                 @click="draft.strategy = 'hybrid'"
               >
-                <Layers />混合检索
+                <Layers />概念混合
+              </button>
+              <button
+                type="button"
+                :aria-pressed="draft.strategy === 'vector'"
+                @click="draft.strategy = 'vector'"
+              >
+                <Database />向量混合
+              </button>
+              <button
+                type="button"
+                :aria-pressed="draft.strategy === 'rerank'"
+                @click="draft.strategy = 'rerank'"
+              >
+                <Sparkles />向量+重排
               </button>
             </div>
             <div class="optionRow">
@@ -249,6 +305,25 @@ watch(evalPage, (active) => {
                   @click="draft.k = k"
                 >
                   {{ k }}
+                </button>
+              </div>
+            </div>
+            <div class="optionRow">
+              <label>安全护栏</label>
+              <div class="segments">
+                <button
+                  type="button"
+                  :aria-pressed="!draft.guard"
+                  @click="draft.guard = false"
+                >
+                  关闭
+                </button>
+                <button
+                  type="button"
+                  :aria-pressed="!!draft.guard"
+                  @click="draft.guard = true"
+                >
+                  开启
                 </button>
               </div>
             </div>
@@ -327,6 +402,18 @@ watch(evalPage, (active) => {
       >
         {{ q }}<ArrowRight />
       </button>
+      <template v-if="injectionList.length">
+        <p class="sampleGroup">带干扰指令的样本（切到真实模型对比护栏开关）</p>
+        <button
+          class="example injectExample"
+          v-for="item in injectionList"
+          :key="item.id"
+          @click="chooseInjection(item)"
+        >
+          <span><b>{{ item.id }} · {{ item.category }}</b>{{ item.query }}</span>
+          <ArrowRight />
+        </button>
+      </template>
     </div>
   </dialog>
   <dialog ref="help" @click.self="help?.close()">
@@ -335,15 +422,16 @@ watch(evalPage, (active) => {
         <h2><BookOpen />使用指南</h2>
         <button class="plain" aria-label="关闭" @click="help?.close()"><X /></button>
       </div>
-      <h3>01　用同一个问题对比两种检索</h3>
+      <h3>01　用同一个问题对比四种检索</h3>
       <p>
-        试试「聊天记录太长，窗口放不下了怎么办？」。先运行
-        BM25，再切到混合检索。点击轨迹中的「检索笔记」，比较命中的来源。
+        试试「聊天记录太长，窗口放不下了怎么办？」或「刷新页面之后，之前跑到一半的流程还能找回来吗？」。依次切换
+        BM25、概念混合、向量混合和向量+重排，点击轨迹中的「检索笔记」，比较各路名次如何变化。
       </p>
       <p>
-        BM25 按字符片段和英文词匹配。混合检索再用本地同义词表生成二值概念向量，按余弦相似度排序，用
-        RRF 合并两路名次。它不调用嵌入模型。每路贡献 1 / (60 + 名次)，未命中贡献
-        0，同分时按笔记编号升序。
+        概念混合用本地同义词表生成二值向量并做 RRF 融合；向量混合把这一路换成
+        bge-small-zh-v1.5 语义向量；向量+重排再对 RRF 前 6 篇候选跑 bce-reranker-base_v1
+        交叉打分。示例与评测题的向量和重排分数已预存在 data/vectors.json，自定义问题可在 .env
+        配置在线 EMBED / RERANK 接口。
       </p>
       <h3>02　观察循环如何停止</h3>
       <p>

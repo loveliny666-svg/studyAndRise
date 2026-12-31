@@ -16,8 +16,17 @@ import {
   Pause,
   Box,
   LoaderCircle,
+  RotateCcw,
+  ShieldAlert,
+  Download,
 } from '@lucide/vue'
-import type { Step, Config } from './api'
+import { exportTrace, type Step, type Config, type Mode } from './api'
+const strategyLabels: Record<Mode, string> = {
+  bm25: 'BM25',
+  hybrid: '概念混合',
+  vector: '向量混合',
+  rerank: '向量+重排',
+}
 const props = defineProps<{
   steps: Step[]
   config: Config
@@ -32,6 +41,35 @@ const selected = computed(() => props.steps[current.value])
 const last = computed(() => props.steps.at(-1))
 const toolCount = computed(() => props.steps.filter((s) => s.kind === 'tool').length)
 const playing = ref(false)
+const exportError = ref('')
+function fmtMs(ms?: number) {
+  if (ms == null) return ''
+  if (ms < 1) return '<1ms'
+  if (ms < 1000) return Math.round(ms) + 'ms'
+  return (ms / 1000).toFixed(2) + 's'
+}
+const totalMs = computed(() => {
+  const end = last.value
+  if (!props.steps.length) return null
+  if (end && (end.kind === 'answer' || end.kind === 'stop') && end.total_ms != null)
+    return end.total_ms
+  return props.steps.reduce((acc, s) => acc + (s.duration_ms ?? 0), 0)
+})
+async function downloadTrace() {
+  exportError.value = ''
+  try {
+    const trace = await exportTrace(props.config, props.steps)
+    const blob = new Blob([JSON.stringify(trace, null, 2)], { type: 'application/json' })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `trace-${trace.trace_id.slice(0, 8)}.json`
+    link.click()
+    URL.revokeObjectURL(url)
+  } catch (e) {
+    exportError.value = (e as Error).message
+  }
+}
 let timer: number
 function pause() {
   playing.value = false
@@ -86,6 +124,8 @@ function meta(step: Step) {
     if (step.name === 'read_note') return { icon: FileText, label: '读取原文', tone: 'violet' }
     return { icon: Box, label: '调用工具', tone: 'violet' }
   }
+  if (step.kind === 'retry') return { icon: RotateCcw, label: '等待重试', tone: 'amber' }
+  if (step.kind === 'guard') return { icon: ShieldAlert, label: '引用守卫', tone: 'amber' }
   if (step.kind === 'stop') return { icon: TriangleAlert, label: '运行中止', tone: 'amber' }
   return { icon: CheckCheck, label: '输出答案', tone: 'green' }
 }
@@ -100,10 +140,14 @@ function meta(step: Step) {
         <span v-else-if="last?.kind === 'answer'" class="badge green"><CircleCheck />已完成</span>
         <span v-else class="badge amber">已中止</span>
         <div class="spacer"></div>
+        <button class="plain" :disabled="!steps.length || running" @click="downloadTrace">
+          <Download />导出 Trace
+        </button>
         <button class="plain replay" :disabled="steps.length < 2 || running" @click="play">
           <component :is="playing ? Pause : Play" />{{ playing ? '暂停' : '回放' }}
         </button>
       </div>
+      <div v-if="exportError" class="notice">{{ exportError }}</div>
       <div v-if="changed" class="notice">
         配置已更改，下方仍展示上次运行结果。点击「运行实验」更新。
       </div>
@@ -117,7 +161,7 @@ function meta(step: Step) {
           >
             <span class="stepIcon"><component :is="meta(step).icon" /></span>
             <b>{{ meta(step).label }}</b>
-            <small>第 {{ step.turn }} 轮</small>
+            <small>第 {{ step.turn }} 轮{{ step.duration_ms != null ? ' · ' + fmtMs(step.duration_ms) : '' }}</small>
           </button>
         </template>
         <span v-if="!steps.length" class="waiting">{{
@@ -126,13 +170,18 @@ function meta(step: Step) {
       </div>
       <div class="stats">
         <span>{{ config.mode === 'demo' ? '本地演示' : '真实模型' }}</span>
-        <span>{{ config.strategy === 'bm25' ? 'BM25' : '混合检索' }} · Top {{ config.k }}</span>
+        <span>{{ strategyLabels[config.strategy] }} · Top {{ config.k }}</span>
+        <span v-if="config.injection">样本 {{ config.injection }}</span>
+        <span v-if="config.guard">已开护栏</span>
         <div class="spacer"></div>
         <span
           >轮次 <b>{{ last?.turn ?? 0 }} / {{ config.limit }}</b></span
         >
         <span
           >工具调用 <b>{{ toolCount }}</b></span
+        >
+        <span v-if="totalMs != null"
+          >耗时 <b>{{ fmtMs(totalMs) }}</b></span
         >
         <span v-if="last?.kind === 'answer' && last.tokens != null"
           >Tokens <b>{{ last.tokens }}</b></span
@@ -147,6 +196,9 @@ function meta(step: Step) {
         </h2>
         <code v-if="selected.kind === 'tool'">{{ selected.name }}</code>
         <div class="spacer"></div>
+        <span class="mini" v-if="selected.duration_ms != null"
+          >{{ selected.duration_ms.toFixed(2) }} ms</span
+        >
         <button class="plain" :aria-pressed="raw" @click="raw = !raw">
           <CodeXml />{{ raw ? '返回概览' : 'JSON' }}
         </button>
@@ -171,7 +223,20 @@ function meta(step: Step) {
                   <th>候选笔记</th>
                   <th>BM25 名次</th>
                   <th v-if="config.strategy === 'hybrid'">概念名次</th>
-                  <th>{{ config.strategy === 'hybrid' ? 'RRF' : 'BM25' }} 得分</th>
+                  <th v-if="config.strategy === 'vector' || config.strategy === 'rerank'">
+                    向量名次
+                  </th>
+                  <th v-if="config.strategy === 'rerank'">RRF 名次</th>
+                  <th>
+                    {{
+                      config.strategy === 'bm25'
+                        ? 'BM25'
+                        : config.strategy === 'rerank'
+                          ? '重排'
+                          : 'RRF'
+                    }}
+                    得分
+                  </th>
                 </tr>
               </thead>
               <tbody>
@@ -182,6 +247,10 @@ function meta(step: Step) {
                   </td>
                   <td>{{ h.bm25_rank ?? '—' }}</td>
                   <td v-if="config.strategy === 'hybrid'">{{ h.concept_rank ?? '—' }}</td>
+                  <td v-if="config.strategy === 'vector' || config.strategy === 'rerank'">
+                    {{ h.vector_rank ?? '—' }}
+                  </td>
+                  <td v-if="config.strategy === 'rerank'">{{ h.rrf_rank ?? '—' }}</td>
                   <td>
                     <b>{{ h.score.toFixed(4) }}</b>
                   </td>
@@ -210,6 +279,14 @@ function meta(step: Step) {
       </template>
       <p v-else-if="selected.kind === 'answer'">
         本轮未请求新工具，循环结束。{{ selected.sources.length ? '已读取 ' + selected.sources.join('、') : '' }}
+      </p>
+      <p v-else-if="selected.kind === 'retry'">
+        第 {{ selected.attempt }} 次重试（{{ selected.reason }}），等待 {{ selected.delay }} 秒后重发本轮请求，不消耗轮次上限。
+      </p>
+      <p v-else-if="selected.kind === 'guard'">
+        检测到未读取的引用编号 {{ selected.invalid.join('、') }}。当前已读笔记：{{
+          selected.read.length ? selected.read.join('、') : '无'
+        }}。已要求模型删除越界引用后重答。
       </p>
       <p v-else>停止原因 · {{ selected.reason }}</p>
     </div>

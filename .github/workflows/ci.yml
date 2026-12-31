@@ -1,0 +1,32 @@
+name: CI
+
+on: [push, pull_request]
+
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.12.23"
+          python-version: "3.12"
+      - run: uv sync --frozen
+      - run: uv run --frozen ruff check app tests
+      - run: uv run --frozen pytest -q
+      - run: uv run --frozen python -m app.evaluation
+      # 用确定性的本地演示模式做回归门禁：不需要密钥，也能拦住检索排名、工具配对或引用校验的退化。
+      - run: uv run --frozen python -m app.agent_eval --check
+      - run: uv run --frozen python -m app.injection_eval --check
+
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm --prefix web ci
+      - run: npm --prefix web run build
