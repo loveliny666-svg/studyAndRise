@@ -132,9 +132,65 @@ def test_remote_error_hides_response(status):
     def handler(_):
         return httpx.Response(status, text="private detail")
 
-    trace = collect(Remote("https://mock.invalid", "test", None, httpx.MockTransport(handler)))
+    trace = collect(
+        Remote("https://mock.invalid", "test", None, httpx.MockTransport(handler), backoff=0)
+    )
     assert trace[-1]["reason"] == "model_error"
     assert "private detail" not in trace[-1]["text"]
+
+
+def test_remote_retries_transient_503_then_succeeds():
+    # 重试要在同一轮内先把等待事件推给页面，恢复后不能多扣一轮。
+    attempts = 0
+
+    def handler(_):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            return httpx.Response(503, text="busy")
+        return reply({"content": "重试成功"})
+
+    trace = collect(
+        Remote("https://mock.invalid", "test", None, httpx.MockTransport(handler), backoff=0)
+    )
+    assert attempts == 2
+    assert [(e["kind"], e["turn"]) for e in trace] == [("retry", 1), ("answer", 1)]
+    assert trace[0]["reason"] == "HTTP 503"
+
+
+def test_remote_does_not_retry_401():
+    # 鉴权失败不是偶发抖动，原样重发只会空转并拖慢报错反馈。
+    attempts = 0
+
+    def handler(_):
+        nonlocal attempts
+        attempts += 1
+        return httpx.Response(401, text="unauthorized")
+
+    trace = collect(
+        Remote("https://mock.invalid", "test", None, httpx.MockTransport(handler), backoff=0)
+    )
+    assert attempts == 1
+    assert [e["kind"] for e in trace] == ["stop"]
+    assert trace[-1]["reason"] == "model_error"
+
+
+def test_remote_retries_connect_error_then_succeeds():
+    # 网络闪断与 5xx 一样可恢复，恢复前同样需要发出 retry 事件。
+    attempts = 0
+
+    def handler(_):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise httpx.ConnectError("x")
+        return reply({"content": "连接恢复"})
+
+    trace = collect(
+        Remote("https://mock.invalid", "test", None, httpx.MockTransport(handler), backoff=0)
+    )
+    assert attempts == 2
+    assert [(e["kind"], e["turn"]) for e in trace] == [("retry", 1), ("answer", 1)]
 
 
 def test_sse_and_limits(monkeypatch):

@@ -8,11 +8,13 @@ from dotenv import dotenv_values, set_key
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, ConfigDict, Field
 
 from .evaluation import evaluate
 from .loop import Run, run
 from .models import Demo, Remote
-from .retrieval import INDEX
+from .retrieval import INDEX, read_data
+from .telemetry import build_trace
 
 ROOT = Path(__file__).resolve().parents[1]
 app = FastAPI(title="studyAndRise")
@@ -74,8 +76,30 @@ async def save_deepseek(request: Request):
 
 
 @app.get("/api/evaluation/{k}")
-def evaluation(k: Literal["1", "3", "5"]):
-    return evaluate(int(k))
+def evaluation(k: Literal["1", "3", "5"], cases: Literal["cases", "holdout"] = "cases"):
+    return evaluate(int(k), f"{cases}.json")
+
+
+@app.get("/api/injections")
+def injections():
+    return read_data("injections.json")
+
+
+class TraceRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    config: Run
+    steps: list[dict] = Field(min_length=1, max_length=64)
+
+
+@app.post("/api/trace")
+def trace(req: TraceRequest):
+    # 导出只重组客户端已收到的轨迹事件，不发起模型请求也不触碰密钥。
+    if req.config.mode == "demo":
+        model_name = "demo"
+    else:
+        remote = configured_model()
+        model_name = remote.model if remote else "remote"
+    return build_trace(req.config, req.steps, model_name)
 
 
 @app.post("/api/run")

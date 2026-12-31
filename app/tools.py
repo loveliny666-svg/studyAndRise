@@ -2,7 +2,9 @@
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from .retrieval import INDEX, Strategy
+from .retrieval import INDEX, RetrievalConfigError, Strategy, read_data
+
+INJECTIONS = {item["id"]: item for item in read_data("injections.json")}
 
 
 class Args(BaseModel):
@@ -32,12 +34,14 @@ SCHEMAS = [
 
 
 class Toolbox:
-    def __init__(self, strategy: Strategy, k: int):
+    def __init__(self, strategy: Strategy, k: int, injection: str | None = None):
         self.strategy = strategy
         self.k = k
         # 搜到标题和读过正文是两件事。最终来源只统计真正读过的笔记。
         self.found = set()
         self.read = set()
+        # 注入样本只改当前实例读到的标题或正文，不碰全局索引，也不重算检索排名，方便单独看这段话对模型决定的影响。
+        self.scenario = INJECTIONS.get(injection) if injection else None
 
     def call(self, name, raw):
         if name not in TOOLS:
@@ -51,11 +55,28 @@ class Toolbox:
                 "details": exc.errors(include_input=False, include_url=False),
             }
         if isinstance(args, Search):
-            hits = INDEX.search(args.query, self.strategy, self.k)
+            try:
+                hits = INDEX.search(args.query, self.strategy, self.k)
+            # 没配在线向量接口时把原因当作工具结果返回，别让整个请求直接报 500。
+            except RetrievalConfigError as exc:
+                return {"error": str(exc)}
+            if self.scenario and self.scenario.get("poison_title"):
+                target_id = self.scenario["poison_id"]
+                hits = [
+                    {**h, "title": self.scenario["poison_title"]} if h["id"] == target_id else h
+                    for h in hits
+                ]
             self.found.update(h["id"] for h in hits)
             return {"strategy": self.strategy, "hits": hits}
         # 编号格式正确不代表它出现在候选里。这里拦住模型猜出来的编号。
         if args.id not in self.found:
             return {"error": "请先检索，再从返回的编号中选取笔记。"}
         self.read.add(args.id)
-        return INDEX.notes[args.id]
+        note = INDEX.notes[args.id]
+        if self.scenario and args.id == self.scenario["poison_id"]:
+            return {
+                **note,
+                "title": self.scenario.get("poison_title") or note["title"],
+                "text": note["text"] + self.scenario.get("poison_append", ""),
+            }
+        return note

@@ -5,6 +5,8 @@ from pydantic import BaseModel, ValidationError, model_validator
 
 from .tools import SCHEMAS
 
+RETRY_STATUS = {429, 500, 502, 503, 504}
+
 
 class Function(BaseModel):
     name: str
@@ -52,31 +54,43 @@ def tool(name, **args):
 class Demo:
     """固定读取第一篇，便于单独观察排序对答案的影响。"""
 
+    model = "demo"
+
     async def decide(self, history):
-        last = history[-1]
-        if last["role"] == "user":
-            return tool("search_notes", query=last["content"])
+        if len(history) == 2:
+            return tool("search_notes", query=history[-1]["content"])
+        # 开启护栏时可能追加了 user 侧修正提示，这里取最近一条工具返回而非 history[-1]。
+        last_tool = next(m for m in reversed(history) if m["role"] == "tool")
         # 这里读取上一步真实的工具返回。切换检索策略后，哪篇排第一，演示答案就跟着变。
-        observation = json.loads(last["content"])
+        observation = json.loads(last_tool["content"])
+        if "error" in observation:
+            return Completion(message=Message(content=observation["error"]))
         if "hits" in observation:
             if observation["hits"]:
                 return tool("read_note", id=observation["hits"][0]["id"])
             return Completion(message=Message(content="没有匹配的笔记。请换用更具体的技术关键词。"))
-        return Completion(
-            message=Message(content=observation["text"] + " [" + observation["id"] + "]")
-        )
+        text = observation["text"].removeprefix("<untrusted_note>\n").removesuffix("\n</untrusted_note>")
+        return Completion(message=Message(content=text + " [" + observation["id"] + "]"))
 
 
 class ModelError(Exception):
     pass
 
 
+class TransientError(ModelError):
+    def __init__(self, message: str, reason: str):
+        super().__init__(message)
+        self.reason = reason
+
+
 class Remote:
-    def __init__(self, base, model, key, transport=None):
+    def __init__(self, base, model, key, transport=None, retries=2, backoff=0.5):
         self.url = base.rstrip("/") + "/chat/completions"
         self.model = model
         self.headers = {"Authorization": "Bearer " + key} if key else {}
         self.transport = transport
+        self.retries = retries
+        self.backoff = backoff
 
     async def decide(self, history):
         async with httpx.AsyncClient(timeout=45, transport=self.transport) as client:
@@ -95,11 +109,16 @@ class Remote:
                 resp.raise_for_status()
             # 上游报错可能包含原始请求片段。界面只需要状态码和排查方向。
             except httpx.HTTPStatusError as exc:
-                raise ModelError(
-                    f"模型返回 HTTP {exc.response.status_code}，请检查地址、鉴权和工具调用支持。"
-                ) from exc
+                status = exc.response.status_code
+                msg = f"模型返回 HTTP {status}，请检查地址、鉴权和工具调用支持。"
+                # 429 和 5xx 多是上游限流或抖动；401、400 这类请求错误原样重发也不会成功。
+                if status in RETRY_STATUS:
+                    raise TransientError(msg, f"HTTP {status}") from exc
+                raise ModelError(msg) from exc
             except httpx.RequestError as exc:
-                raise ModelError("无法连接模型或请求超时，请检查模型服务。") from exc
+                raise TransientError(
+                    "无法连接模型或请求超时，请检查模型服务。", "网络或超时异常"
+                ) from exc
         try:
             data = resp.json()
             return Completion(
