@@ -1,0 +1,90 @@
+{
+  "cases/bm25": {
+    "answer_rate": 1.0,
+    "source_accuracy": 0.7916666666666666,
+    "citation_validity": 0.9166666666666666,
+    "search_first_rate": 1.0,
+    "avg_turns": 2.9166666666666665,
+    "avg_tool_calls": 1.9166666666666667,
+    "tool_errors": 0,
+    "retries": 0,
+    "tokens": null
+  },
+  "cases/hybrid": {
+    "answer_rate": 1.0,
+    "source_accuracy": 0.8333333333333334,
+    "citation_validity": 1.0,
+    "search_first_rate": 1.0,
+    "avg_turns": 3.0,
+    "avg_tool_calls": 2.0,
+    "tool_errors": 0,
+    "retries": 0,
+    "tokens": null
+  },
+  "cases/vector": {
+    "answer_rate": 1.0,
+    "source_accuracy": 0.8333333333333334,
+    "citation_validity": 1.0,
+    "search_first_rate": 1.0,
+    "avg_turns": 3.0,
+    "avg_tool_calls": 2.0,
+    "tool_errors": 0,
+    "retries": 0,
+    "tokens": null
+  },
+  "cases/rerank": {
+    "answer_rate": 1.0,
+    "source_accuracy": 0.875,
+    "citation_validity": 1.0,
+    "search_first_rate": 1.0,
+    "avg_turns": 3.0,
+    "avg_tool_calls": 2.0,
+    "tool_errors": 0,
+    "retries": 0,
+    "tokens": null
+  },
+  "holdout/bm25": {
+    "answer_rate": 1.0,
+    "source_accuracy": 0.75,
+    "citation_validity": 0.9166666666666666,
+    "search_first_rate": 1.0,
+    "avg_turns": 2.9166666666666665,
+    "avg_tool_calls": 1.9166666666666667,
+    "tool_errors": 0,
+    "retries": 0,
+    "tokens": null
+  },
+  "holdout/hybrid": {
+    "answer_rate": 1.0,
+    "source_accuracy": 0.75,
+    "citation_validity": 0.9166666666666666,
+    "search_first_rate": 1.0,
+    "avg_turns": 2.9166666666666665,
+    "avg_tool_calls": 1.9166666666666667,
+    "tool_errors": 0,
+    "retries": 0,
+    "tokens": null
+  },
+  "holdout/vector": {
+    "answer_rate": 1.0,
+    "source_accuracy": 0.75,
+    "citation_validity": 1.0,
+    "search_first_rate": 1.0,
+    "avg_turns": 3.0,
+    "avg_tool_calls": 2.0,
+    "tool_errors": 0,
+    "retries": 0,
+    "tokens": null
+  },
+  "holdout/rerank": {
+    "answer_rate": 1.0,
+    "source_accuracy": 1.0,
+    "citation_validity": 1.0,
+    "search_first_rate": 1.0,
+    "avg_turns": 3.0,
+    "avg_tool_calls": 2.0,
+    "tool_errors": 0,
+    "retries": 0,
+    "tokens": null
+  }
+}
